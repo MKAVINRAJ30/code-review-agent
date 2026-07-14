@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Code Review Agent</title>
+  <meta name="description" content="AI-powered automated code review for GitHub pull requests using static analysis and local LLM." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #07080f;
+      --surface:   rgba(255,255,255,0.04);
+      --border:    rgba(255,255,255,0.08);
+      --text:      #e2e8f0;
+      --muted:     #64748b;
+      --purple:    #a855f7;
+      --blue:      #3b82f6;
+      --cyan:      #06b6d4;
+      --green:     #22c55e;
+      --yellow:    #eab308;
+      --red:       #ef4444;
+      --radius:    16px;
+      --radius-sm: 8px;
+    }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: 'Inter', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* ── Animated background ── */
+    .bg-orbs {
+      position: fixed; inset: 0; z-index: 0; pointer-events: none;
+      overflow: hidden;
+    }
+    .orb {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(120px);
+      opacity: 0.18;
+      animation: drift 20s ease-in-out infinite alternate;
+    }
+    .orb-1 { width: 600px; height: 600px; background: var(--purple); top: -200px; left: -150px; animation-duration: 22s; }
+    .orb-2 { width: 500px; height: 500px; background: var(--blue);   bottom: -150px; right: -100px; animation-duration: 18s; animation-delay: -5s; }
+    .orb-3 { width: 400px; height: 400px; background: var(--cyan);   top: 40%; left: 55%; animation-duration: 25s; animation-delay: -10s; }
+    @keyframes drift {
+      from { transform: translate(0, 0) scale(1); }
+      to   { transform: translate(40px, 30px) scale(1.1); }
+    }
+
+    /* ── Layout ── */
+    .app { position: relative; z-index: 1; max-width: 1000px; margin: 0 auto; padding: 40px 24px 80px; }
+
+    /* ── Header ── */
+    header { text-align: center; margin-bottom: 56px; }
+    .logo {
+      display: inline-flex; align-items: center; gap: 12px;
+      margin-bottom: 24px;
+    }
+    .logo-icon {
+      width: 52px; height: 52px; border-radius: 14px;
+      background: linear-gradient(135deg, var(--purple), var(--blue));
+      display: flex; align-items: center; justify-content: center;
+      font-size: 24px;
+      box-shadow: 0 0 40px rgba(168,85,247,0.4);
+    }
+    .logo-text { font-size: 22px; font-weight: 700; letter-spacing: -0.5px; }
+    .logo-text span { background: linear-gradient(90deg, var(--purple), var(--blue)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+
+    h1 {
+      font-size: clamp(32px, 5vw, 52px);
+      font-weight: 800;
+      letter-spacing: -1.5px;
+      line-height: 1.1;
+      margin-bottom: 16px;
+    }
+    h1 .grad {
+      background: linear-gradient(135deg, var(--purple) 0%, var(--blue) 50%, var(--cyan) 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .subtitle {
+      font-size: 16px; color: var(--muted); max-width: 480px; margin: 0 auto;
+      line-height: 1.6;
+    }
+
+    /* ── Glass card ── */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+
+    /* ── Form ── */
+    .form-card { padding: 32px; margin-bottom: 32px; }
+    .form-title {
+      font-size: 13px; font-weight: 600; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 1px; margin-bottom: 20px;
+    }
+    .form-row { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: end; }
+    @media (max-width: 600px) { .form-row { grid-template-columns: 1fr; } }
+
+    .field { display: flex; flex-direction: column; gap: 8px; }
+    .field label { font-size: 13px; font-weight: 500; color: var(--muted); }
+    .field-group { display: grid; grid-template-columns: 1fr 160px; gap: 12px; }
+
+    input {
+      background: rgba(255,255,255,0.05);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 14px;
+      padding: 12px 16px;
+      outline: none;
+      transition: border-color 0.2s, box-shadow 0.2s;
+      width: 100%;
+    }
+    input::placeholder { color: var(--muted); }
+    input:focus {
+      border-color: var(--purple);
+      box-shadow: 0 0 0 3px rgba(168,85,247,0.15);
+    }
+
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-family: 'Inter', sans-serif;
+      font-size: 14px; font-weight: 600;
+      padding: 12px 24px;
+      border-radius: var(--radius-sm);
+      border: none; cursor: pointer;
+      transition: all 0.2s;
+      white-space: nowrap;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--purple), var(--blue));
+      color: #fff;
+      box-shadow: 0 4px 24px rgba(168,85,247,0.35);
+    }
+    .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 8px 32px rgba(168,85,247,0.45); }
+    .btn-primary:active { transform: translateY(0); }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+
+    .btn-ghost {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .btn-ghost:hover { border-color: var(--purple); color: var(--text); }
+
+    /* ── Progress / Status ── */
+    #status-card { display: none; padding: 24px 32px; margin-bottom: 32px; }
+    .status-header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+    .spinner {
+      width: 24px; height: 24px; border: 2.5px solid rgba(168,85,247,0.2);
+      border-top-color: var(--purple);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .status-title { font-size: 15px; font-weight: 600; }
+    .status-sub   { font-size: 13px; color: var(--muted); }
+
+    .steps { display: flex; flex-direction: column; gap: 10px; }
+    .step {
+      display: flex; align-items: center; gap: 12px;
+      font-size: 13px; color: var(--muted);
+      transition: color 0.3s;
+    }
+    .step.done  { color: var(--green); }
+    .step.active{ color: var(--text); }
+    .step-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: var(--border); flex-shrink: 0;
+      transition: background 0.3s;
+    }
+    .step.done  .step-dot { background: var(--green); }
+    .step.active .step-dot { background: var(--purple); box-shadow: 0 0 8px var(--purple); animation: pulse-dot 1s ease infinite; }
+    @keyframes pulse-dot { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+    /* ── Stats row ── */
+    #stats-row { display: none; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 32px; }
+    @media (max-width: 600px) { #stats-row { grid-template-columns: repeat(2,1fr); } }
+    .stat-card {
+      padding: 20px 24px;
+      border-radius: var(--radius);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      position: relative; overflow: hidden;
+    }
+    .stat-card::before {
+      content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+    }
+    .stat-card.purple::before { background: linear-gradient(90deg, var(--purple), var(--blue)); }
+    .stat-card.blue::before   { background: linear-gradient(90deg, var(--blue), var(--cyan)); }
+    .stat-card.green::before  { background: var(--green); }
+    .stat-card.yellow::before { background: var(--yellow); }
+    .stat-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin-bottom: 8px; }
+    .stat-value { font-size: 28px; font-weight: 800; letter-spacing: -1px; }
+    .stat-card.purple .stat-value { background: linear-gradient(90deg,var(--purple),var(--blue)); -webkit-background-clip:text; -webkit-text-fill-color:transparent; }
+    .stat-card.blue   .stat-value { color: var(--cyan); }
+    .stat-card.green  .stat-value { color: var(--green); }
+    .stat-card.yellow .stat-value { color: var(--yellow); }
+
+    /* ── Review output ── */
+    #review-card { display: none; }
+    .review-header {
+      padding: 24px 32px;
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      flex-wrap: wrap;
+    }
+    .review-title { font-size: 16px; font-weight: 700; }
+    .review-meta  { font-size: 12px; color: var(--muted); font-family: 'JetBrains Mono', monospace; }
+    .review-actions { display: flex; gap: 8px; }
+
+    #review-body {
+      padding: 32px;
+      font-size: 14px; line-height: 1.7;
+    }
+
+    /* ── Markdown styles ── */
+    #review-body h1 { font-size: 22px; font-weight: 800; margin-bottom: 16px; letter-spacing: -0.5px; }
+    #review-body h2 { font-size: 17px; font-weight: 700; margin: 28px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+    #review-body h3 { font-size: 14px; font-weight: 600; margin: 20px 0 10px; color: var(--purple); }
+    #review-body p  { margin-bottom: 12px; color: var(--text); }
+    #review-body blockquote {
+      border-left: 3px solid var(--purple);
+      margin: 12px 0; padding: 10px 16px;
+      background: rgba(168,85,247,0.06);
+      border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+      color: var(--text);
+    }
+    #review-body code {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      background: rgba(255,255,255,0.07);
+      padding: 2px 6px; border-radius: 4px;
+      color: var(--cyan);
+    }
+    #review-body pre {
+      background: rgba(0,0,0,0.4);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 16px; margin: 12px 0;
+      overflow-x: auto;
+    }
+    #review-body pre code {
+      background: none; padding: 0; color: var(--text); font-size: 13px;
+    }
+    #review-body table {
+      width: 100%; border-collapse: collapse; margin: 16px 0;
+      font-size: 13px;
+    }
+    #review-body th {
+      background: rgba(255,255,255,0.05);
+      text-align: left; padding: 10px 14px;
+      font-weight: 600; font-size: 12px;
+      color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px;
+      border-bottom: 1px solid var(--border);
+    }
+    #review-body td {
+      padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.04);
+      vertical-align: top;
+    }
+    #review-body tr:last-child td { border-bottom: none; }
+    #review-body tr:hover td { background: rgba(255,255,255,0.02); }
+    #review-body strong { font-weight: 600; color: #fff; }
+    #review-body hr { border: none; border-top: 1px solid var(--border); margin: 28px 0; }
+    #review-body ul, #review-body ol { padding-left: 20px; margin-bottom: 12px; }
+    #review-body li { margin-bottom: 4px; }
+    #review-body details { margin: 12px 0; }
+    #review-body summary {
+      cursor: pointer; color: var(--blue); font-size: 13px;
+      font-weight: 500; padding: 8px 0;
+    }
+
+    /* ── Error state ── */
+    #error-card { display: none; padding: 24px 32px; margin-bottom: 32px; border-color: rgba(239,68,68,0.3); }
+    .error-header { display: flex; align-items: center; gap: 12px; }
+    .error-icon { font-size: 20px; }
+    .error-msg { font-size: 14px; color: #fca5a5; }
+
+    /* ── Footer ── */
+    footer {
+      text-align: center; margin-top: 64px;
+      font-size: 12px; color: var(--muted);
+    }
+    footer a { color: var(--purple); text-decoration: none; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: rgba(255,255,255,0.05);
+      border: 1px solid var(--border);
+      border-radius: 100px; padding: 4px 12px;
+      font-size: 11px; font-weight: 500;
+      margin-bottom: 12px;
+    }
+    .badge-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); animation: pulse-dot 2s ease infinite; }
+
+    /* Copy button */
+    .copy-btn {
+      background: transparent; border: 1px solid var(--border);
+      color: var(--muted); border-radius: var(--radius-sm);
+      padding: 6px 12px; font-size: 12px; cursor: pointer;
+      transition: all 0.2s; font-family: 'Inter', sans-serif;
+    }
+    .copy-btn:hover { border-color: var(--purple); color: var(--text); }
+    .copy-btn.copied { border-color: var(--green); color: var(--green); }
+  </style>
+</head>
+<body>
+
+<!-- Background orbs -->
+<div class="bg-orbs">
+  <div class="orb orb-1"></div>
+  <div class="orb orb-2"></div>
+  <div class="orb orb-3"></div>
+</div>
+
+<div class="app">
+
+  <!-- Header -->
+  <header>
+    <div class="logo">
+      <div class="logo-icon">🔎</div>
+      <div class="logo-text"><span>Code Review</span> Agent</div>
+    </div>
+    <h1>AI-Powered<br/><span class="grad">Pull Request Review</span></h1>
+    <p class="subtitle">Automatically reviews GitHub PRs using pylint, bandit, and a local AI — free, private, instant.</p>
+  </header>
+
+  <!-- Input Form -->
+  <div class="card form-card">
+    <div class="form-title">Enter Pull Request Details</div>
+    <div class="field-group" style="margin-bottom:16px">
+      <div class="field">
+        <label for="repo-input">GitHub Repository</label>
+        <input id="repo-input" type="text" placeholder="owner/repo  or  https://github.com/owner/repo" value="psf/requests" />
+      </div>
+      <div class="field">
+        <label for="pr-input">PR Number</label>
+        <input id="pr-input" type="number" placeholder="e.g. 6700" value="6700" min="1" />
+      </div>
+    </div>
+    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+      <button class="btn btn-primary" id="review-btn" onclick="startReview()">
+        <span>▶</span> Run Review
+      </button>
+      <button class="btn btn-ghost" onclick="clearAll()">Clear</button>
+      <div style="margin-left:auto; display:flex; align-items:center; gap:8px;">
+        <div class="badge"><div class="badge-dot"></div> llama3-70b via Groq</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Error -->
+  <div class="card" id="error-card">
+    <div class="error-header">
+      <span class="error-icon">⚠️</span>
+      <div>
+        <div style="font-weight:600; margin-bottom:4px;">Review Failed</div>
+        <div class="error-msg" id="error-msg"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Progress -->
+  <div class="card" id="status-card">
+    <div class="status-header">
+      <div class="spinner" id="spinner"></div>
+      <div>
+        <div class="status-title" id="status-title">Initializing review…</div>
+        <div class="status-sub" id="status-sub">This usually takes 1–3 minutes</div>
+      </div>
+    </div>
+    <div class="steps" id="steps">
+      <div class="step" id="step-fetch">
+        <div class="step-dot"></div><span>Fetching PR diff from GitHub</span>
+      </div>
+      <div class="step" id="step-static">
+        <div class="step-dot"></div><span>Running pylint + bandit static analysis</span>
+      </div>
+      <div class="step" id="step-llm">
+        <div class="step-dot"></div><span>AI reviewing code with llama3.2</span>
+      </div>
+      <div class="step" id="step-format">
+        <div class="step-dot"></div><span>Formatting final report</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Stats -->
+  <div id="stats-row">
+    <div class="stat-card purple">
+      <div class="stat-label">Files Reviewed</div>
+      <div class="stat-value" id="stat-files">—</div>
+    </div>
+    <div class="stat-card yellow">
+      <div class="stat-label">Static Issues</div>
+      <div class="stat-value" id="stat-issues">—</div>
+    </div>
+    <div class="stat-card blue">
+      <div class="stat-label">Duration</div>
+      <div class="stat-value" id="stat-duration">—</div>
+    </div>
+    <div class="stat-card green">
+      <div class="stat-label">Status</div>
+      <div class="stat-value" id="stat-status">—</div>
+    </div>
+  </div>
+
+  <!-- Review Output -->
+  <div class="card" id="review-card">
+    <div class="review-header">
+      <div>
+        <div class="review-title" id="review-title">Code Review Report</div>
+        <div class="review-meta" id="review-meta"></div>
+      </div>
+      <div class="review-actions">
+        <button class="copy-btn" id="copy-btn" onclick="copyMarkdown()">📋 Copy Markdown</button>
+        <button class="copy-btn" onclick="downloadMarkdown()">⬇ Download</button>
+      </div>
+    </div>
+    <div id="review-body"></div>
+  </div>
+
+  <footer>
+    <p>Built with <strong>FastAPI</strong> · <strong>Ollama</strong> · <strong>pylint</strong> · <strong>bandit</strong></p>
+    <p style="margin-top:4px">Code stays on your machine — 100% private &amp; free</p>
+  </footer>
+
+</div>
+
+<script>
+  const API = 'http://localhost:8000';
+  let _markdown = '';
+  let _pollTimer = null;
+
+  async function startReview() {
+    let repo     = document.getElementById('repo-input').value.trim();
+    const prNumber = parseInt(document.getElementById('pr-input').value.trim());
+
+    // Auto-parse full GitHub URLs like https://github.com/owner/repo
+    const ghMatch = repo.match(/github\.com\/([^/]+\/[^/]+)/);
+    if (ghMatch) {
+      repo = ghMatch[1].replace(/\/$/, ''); // strip trailing slash
+      document.getElementById('repo-input').value = repo; // update input visually
+    }
+
+    if (!repo || !repo.includes('/')) return alert('Enter a valid repo as owner/repo or paste a full GitHub URL.');
+    if (!prNumber || prNumber < 1)    return alert('Enter a valid PR number.');
+
+    // Reset UI
+    clearResults();
+    setLoading(true);
+    showStatus(true);
+    setStep('step-fetch', 'active');
+
+    // Simulate step progression while waiting
+    const stepTimer = simulateSteps();
+
+    try {
+      // POST /review/async → get job_id
+      const res = await fetch(`${API}/review/async`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo, pr_number: prNumber }),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      const { job_id } = await res.json();
+
+      // Poll until done
+      await pollJob(job_id, repo, prNumber, stepTimer);
+
+    } catch (e) {
+      clearInterval(stepTimer);
+      showError(e.message);
+      setLoading(false);
+      showStatus(false);
+    }
+  }
+
+  async function pollJob(jobId, repo, prNumber, stepTimer) {
+    return new Promise((resolve, reject) => {
+      _pollTimer = setInterval(async () => {
+        try {
+          const res = await fetch(`${API}/review/${jobId}`);
+          const job = await res.json();
+
+          if (job.status === 'done') {
+            clearInterval(_pollTimer);
+            clearInterval(stepTimer);
+            setStep('step-fetch',  'done');
+            setStep('step-static', 'done');
+            setStep('step-llm',    'done');
+            setStep('step-format', 'active');
+            await sleep(600);
+            setStep('step-format', 'done');
+            await sleep(300);
+            showStatus(false);
+            showResults(job, repo, prNumber);
+            setLoading(false);
+            resolve();
+          } else if (job.status === 'error') {
+            clearInterval(_pollTimer);
+            clearInterval(stepTimer);
+            reject(new Error(job.error || 'Review failed'));
+          }
+        } catch(e) {
+          clearInterval(_pollTimer);
+          clearInterval(stepTimer);
+          reject(e);
+        }
+      }, 3000);
+    });
+  }
+
+  function simulateSteps() {
+    const steps = ['step-fetch','step-static','step-llm'];
+    let i = 0;
+    const timer = setInterval(() => {
+      if (i > 0) setStep(steps[i-1], 'done');
+      if (i < steps.length) setStep(steps[i], 'active');
+      else { clearInterval(timer); return; }
+      i++;
+    }, 8000);
+    return timer;
+  }
+
+  function showResults(job, repo, prNumber) {
+    _markdown = job.markdown || '';
+
+    // Stats
+    document.getElementById('stat-files').textContent    = job.files_reviewed ?? '—';
+    document.getElementById('stat-issues').textContent   = job.total_issues ?? '—';
+    document.getElementById('stat-duration').textContent = job.duration_seconds ? `${job.duration_seconds}s` : '—';
+    document.getElementById('stat-status').textContent   = '✓ Done';
+    document.getElementById('stats-row').style.display   = 'grid';
+
+    // Review card
+    document.getElementById('review-title').textContent = `${repo} — PR #${prNumber}`;
+    document.getElementById('review-meta').textContent  = `Generated ${new Date().toLocaleString()}`;
+    document.getElementById('review-body').innerHTML    = marked.parse(_markdown);
+    document.getElementById('review-card').style.display = 'block';
+
+    // Scroll to results
+    document.getElementById('stats-row').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function showError(msg) {
+    document.getElementById('error-msg').textContent = msg;
+    document.getElementById('error-card').style.display = 'block';
+  }
+
+  function setStep(id, state) {
+    const el = document.getElementById(id);
+    el.className = `step ${state}`;
+  }
+
+  function showStatus(show) {
+    document.getElementById('status-card').style.display = show ? 'block' : 'none';
+  }
+
+  function setLoading(loading) {
+    const btn = document.getElementById('review-btn');
+    btn.disabled = loading;
+    btn.innerHTML = loading
+      ? '<span style="display:inline-block;animation:spin 0.8s linear infinite">⟳</span> Reviewing…'
+      : '<span>▶</span> Run Review';
+  }
+
+  function clearResults() {
+    document.getElementById('stats-row').style.display   = 'none';
+    document.getElementById('review-card').style.display = 'none';
+    document.getElementById('error-card').style.display  = 'none';
+    document.getElementById('review-body').innerHTML     = '';
+    ['step-fetch','step-static','step-llm','step-format'].forEach(s => setStep(s, ''));
+  }
+
+  function clearAll() {
+    if (_pollTimer) clearInterval(_pollTimer);
+    clearResults();
+    showStatus(false);
+    setLoading(false);
+    document.getElementById('repo-input').value = '';
+    document.getElementById('pr-input').value   = '';
+    _markdown = '';
+  }
+
+  async function copyMarkdown() {
+    if (!_markdown) return;
+    await navigator.clipboard.writeText(_markdown);
+    const btn = document.getElementById('copy-btn');
+    btn.textContent = '✓ Copied!';
+    btn.classList.add('copied');
+    setTimeout(() => { btn.textContent = '📋 Copy Markdown'; btn.classList.remove('copied'); }, 2000);
+  }
+
+  function downloadMarkdown() {
+    if (!_markdown) return;
+    const repo = document.getElementById('repo-input').value.replace('/','-');
+    const pr   = document.getElementById('pr-input').value;
+    const blob = new Blob([_markdown], { type: 'text/markdown' });
+    const a    = Object.assign(document.createElement('a'), {
+      href: URL.createObjectURL(blob),
+      download: `review-${repo}-pr${pr}.md`,
+    });
+    a.click();
+  }
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+</script>
+</body>
+</html>
